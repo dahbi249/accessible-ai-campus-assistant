@@ -110,11 +110,13 @@ export function buildUrl(
   params?: Record<string, string | number | undefined>
 ): string {
   const base = getConfiguredBaseUrl();
-  // Avoid duplicating /api when VITE_API_BASE_URL ends with /api (e.g. http://localhost:8000/api)
-  const normalizedBase =
-    base.endsWith('/api') && path.startsWith('/api/')
-      ? base.slice(0, -4)
-      : base;
+  // Avoid duplicating /api/v1 or /api when base URL already includes the prefix
+  let normalizedBase = base;
+  if (path.startsWith('/api/v1/') && base.endsWith('/api/v1')) {
+    normalizedBase = base.slice(0, -7);
+  } else if (path.startsWith('/api/') && base.endsWith('/api')) {
+    normalizedBase = base.slice(0, -4);
+  }
   const urlString = `${normalizedBase}${path}`;
 
   if (!params) {
