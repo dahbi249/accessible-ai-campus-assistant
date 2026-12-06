@@ -6,6 +6,7 @@ import type {
   LocationsQuery,
   LocationsResponse,
   RequestOptions,
+  SupportedLanguage,
 } from '../types/api';
 import { normalizeSearchText } from '../utils/arabicSearch';
 import {
@@ -39,6 +40,19 @@ export function buildGoogleMapsUrl(
   return `https://www.google.com/maps/search/?${params.toString()}`;
 }
 
+function parseLocalizedMap(
+  raw: unknown
+): Partial<Record<SupportedLanguage, string>> | undefined {
+  if (!isObject(raw)) return undefined;
+  const result: Partial<Record<SupportedLanguage, string>> = {};
+  for (const lang of ['en', 'fr', 'ar'] as const) {
+    if (typeof raw[lang] === 'string' && raw[lang].trim().length > 0) {
+      result[lang] = raw[lang];
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 function validateAnnouncementItem(raw: unknown): AnnouncementItem {
   if (!isObject(raw)) {
     throw new ApiError('Invalid announcement entry.');
@@ -52,17 +66,22 @@ function validateAnnouncementItem(raw: unknown): AnnouncementItem {
       ? raw.source_url.trim()
       : null;
 
+  const localizedTitles = parseLocalizedMap(raw.localizedTitles ?? raw.localized_titles);
+  const localizedContents = parseLocalizedMap(raw.localizedContents ?? raw.localized_contents);
+
   return {
     id: String(raw.id),
     title: raw.title,
     content: raw.content,
     published_at: typeof raw.published_at === 'string' ? raw.published_at : null,
-    event_date: typeof raw.event_date === 'string' ? raw.event_date : undefined,
+    event_date: typeof raw.event_date === 'string' ? raw.event_date : null,
     source_url: safeUrl,
     category:
       typeof raw.category === 'string' && raw.category.trim()
         ? raw.category
         : 'administrative',
+    ...(localizedTitles ? { localizedTitles } : {}),
+    ...(localizedContents ? { localizedContents } : {}),
   };
 }
 
@@ -70,9 +89,10 @@ function validateAnnouncementsResponse(raw: unknown): AnnouncementsResponse {
   if (!isObject(raw) || !Array.isArray(raw.items)) {
     throw new ApiError('Response from /api/v1/announcements must contain an "items" array.');
   }
+  const items = raw.items.map(validateAnnouncementItem);
   return {
-    items: raw.items.map(validateAnnouncementItem),
-    total: typeof raw.total === 'number' ? raw.total : undefined,
+    items,
+    total: typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length,
   };
 }
 
@@ -92,6 +112,18 @@ function validateLocationItem(raw: unknown): CampusLocation {
   ) {
     throw new ApiError('Campus location entry does not match expected schema.');
   }
+
+  const localizedNames = parseLocalizedMap(raw.localizedNames ?? raw.localized_names);
+  const localizedDescriptions = parseLocalizedMap(
+    raw.localizedDescriptions ?? raw.localized_descriptions
+  );
+  const localizedBuildings = parseLocalizedMap(
+    raw.localizedBuildings ?? raw.localized_buildings
+  );
+  const localizedAccessibilityNotes = parseLocalizedMap(
+    raw.localizedAccessibilityNotes ?? raw.localized_accessibility_notes
+  );
+
   return {
     id: String(raw.id),
     name: raw.name,
@@ -105,6 +137,10 @@ function validateLocationItem(raw: unknown): CampusLocation {
       typeof raw.wheelchair_accessible === 'boolean' ? raw.wheelchair_accessible : undefined,
     accessibility_notes:
       typeof raw.accessibility_notes === 'string' ? raw.accessibility_notes : null,
+    ...(localizedNames ? { localizedNames } : {}),
+    ...(localizedDescriptions ? { localizedDescriptions } : {}),
+    ...(localizedBuildings ? { localizedBuildings } : {}),
+    ...(localizedAccessibilityNotes ? { localizedAccessibilityNotes } : {}),
   };
 }
 
@@ -112,9 +148,10 @@ function validateLocationsResponse(raw: unknown): LocationsResponse {
   if (!isObject(raw) || !Array.isArray(raw.items)) {
     throw new ApiError('Response from /api/v1/locations must contain an "items" array.');
   }
+  const items = raw.items.map(validateLocationItem);
   return {
-    items: raw.items.map(validateLocationItem),
-    total: typeof raw.total === 'number' ? raw.total : undefined,
+    items,
+    total: typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length,
   };
 }
 
