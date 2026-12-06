@@ -21,6 +21,19 @@ import {
 } from './httpClient';
 import { generateMockChatResponse } from './mockData';
 
+const STREAM_TIMEOUT_MS = 30000;
+
+function toNonEmptyString(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return null;
+}
+
 function validateChatSource(raw: unknown, index: number): ChatSource {
   if (!isObject(raw)) {
     throw new ApiError('Invalid source item in chat response.');
@@ -29,19 +42,24 @@ function validateChatSource(raw: unknown, index: number): ChatSource {
     throw new ApiError('Chat source missing required field "title".');
   }
 
-  const rawId = raw.source_id ?? raw.document_id;
+  const normalizedSourceId = toNonEmptyString(raw.source_id);
+  const normalizedDocumentId = toNonEmptyString(raw.document_id);
   const sourceId =
-    rawId !== undefined && rawId !== null ? String(rawId) : `source-${index + 1}`;
+    normalizedSourceId ?? normalizedDocumentId ?? `source-${index + 1}`;
 
   const sourceType =
     typeof raw.source_type === 'string' && raw.source_type.trim().length > 0
       ? raw.source_type
       : 'document';
 
-  const page = raw.page === null || raw.page === undefined ? null : Number(raw.page);
-  if (page !== null && !Number.isFinite(page)) {
-    throw new ApiError('Chat source field "page" must be a finite number or null.');
+  let page: number | null = null;
+  if (raw.page !== null && raw.page !== undefined) {
+    if (typeof raw.page !== 'number' || !Number.isFinite(raw.page)) {
+      throw new ApiError('Chat source field "page" must be a finite number or null.');
+    }
+    page = raw.page;
   }
+
   const url =
     typeof raw.url === 'string' && isSafeHttpUrl(raw.url.trim())
       ? raw.url.trim()
@@ -49,10 +67,7 @@ function validateChatSource(raw: unknown, index: number): ChatSource {
 
   return {
     source_id: sourceId,
-    document_id:
-      typeof raw.document_id === 'string' || typeof raw.document_id === 'number'
-        ? raw.document_id
-        : undefined,
+    document_id: normalizedDocumentId ?? undefined,
     title: raw.title,
     source_type: sourceType,
     page,
@@ -121,6 +136,22 @@ export const chatService = {
       authHeaders.Authorization = `Bearer ${token}`;
     }
 
+    const streamController = new AbortController();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      streamController.abort();
+    }, STREAM_TIMEOUT_MS);
+
+    const onCallerAbort = () => streamController.abort();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        streamController.abort();
+      } else {
+        options.signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -130,7 +161,7 @@ export const chatService = {
           ...authHeaders,
         },
         body: JSON.stringify(request),
-        signal: options?.signal,
+        signal: streamController.signal,
       });
 
       if (response.status === 404 || response.status === 405 || response.status === 501) {
@@ -177,38 +208,46 @@ export const chatService = {
         if (!line.startsWith('data:')) return;
         const dataStr = line.slice(5).trim();
         if (!dataStr || dataStr === '[DONE]') return;
+
+        let parsed: Record<string, unknown>;
         try {
-          const parsed = JSON.parse(dataStr) as Record<string, unknown>;
-          if (typeof parsed.delta === 'string') {
-            accumulated += parsed.delta;
-            callbacks.onToken(accumulated);
-          } else if (typeof parsed.token === 'string') {
-            accumulated += parsed.token;
-            callbacks.onToken(accumulated);
-          }
-          if (
-            typeof parsed.conversation_id === 'string' &&
-            Array.isArray(parsed.sources) &&
-            typeof parsed.status === 'string'
-          ) {
-            finalMetadata = {
-              conversation_id: parsed.conversation_id,
-              answer: typeof parsed.answer === 'string' ? parsed.answer : accumulated,
-              language:
-                parsed.language === 'en' || parsed.language === 'fr' || parsed.language === 'ar'
-                  ? parsed.language
-                  : request.language,
-              sources: parsed.sources.map((s, idx) => validateChatSource(s, idx)),
-              status:
-                parsed.status === 'answered' ||
-                parsed.status === 'not_found' ||
-                parsed.status === 'error'
-                  ? parsed.status
-                  : 'answered',
-            };
-          }
+          const decoded = JSON.parse(dataStr) as unknown;
+          if (!isObject(decoded)) return;
+          parsed = decoded;
         } catch {
           // Ignore malformed SSE frame fragments
+          return;
+        }
+
+        if (typeof parsed.delta === 'string') {
+          accumulated += parsed.delta;
+          callbacks.onToken(accumulated);
+        } else if (typeof parsed.token === 'string') {
+          accumulated += parsed.token;
+          callbacks.onToken(accumulated);
+        }
+
+        if (
+          typeof parsed.conversation_id === 'string' &&
+          Array.isArray(parsed.sources) &&
+          typeof parsed.status === 'string'
+        ) {
+          const validatedSources = parsed.sources.map((s, idx) => validateChatSource(s, idx));
+          finalMetadata = {
+            conversation_id: parsed.conversation_id,
+            answer: typeof parsed.answer === 'string' ? parsed.answer : accumulated,
+            language:
+              parsed.language === 'en' || parsed.language === 'fr' || parsed.language === 'ar'
+                ? parsed.language
+                : request.language,
+            sources: validatedSources,
+            status:
+              parsed.status === 'answered' ||
+              parsed.status === 'not_found' ||
+              parsed.status === 'error'
+                ? parsed.status
+                : 'answered',
+          };
         }
       };
 
@@ -252,6 +291,9 @@ export const chatService = {
         streamedViaSse: true,
       };
     } catch (error) {
+      if (timedOut) {
+        throw new ApiError('Chat stream request timed out.', 408, 'TIMEOUT');
+      }
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw error;
       }
@@ -260,6 +302,9 @@ export const chatService = {
       }
       const fallback = await chatService.sendChatMessage(request, options);
       return { response: fallback, streamedViaSse: false };
+    } finally {
+      clearTimeout(timeoutId);
+      options?.signal?.removeEventListener('abort', onCallerAbort);
     }
   },
 
