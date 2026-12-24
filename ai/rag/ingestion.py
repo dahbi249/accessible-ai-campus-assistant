@@ -34,6 +34,7 @@ def process_pdf(
     chunk_size: int = 400,
     chunk_overlap: int = 60,
     embedding_max_length: int = 512,
+    persist: bool = False,
 ) -> dict[str, Any]:
     """
     Process a PDF through the complete ingestion pipeline.
@@ -146,6 +147,53 @@ def process_pdf(
         "metadata": document["metadata"],
     }
 
+    # Prepare document information for backend storage.
+    storage_document_info = {
+        "title": document["title"],
+        "file_name": document["filename"],
+        "file_path": str(pdf_path.resolve()),
+        "source": document["source_type"],
+    }
+
+    # Convert AI chunk records to the backend's expected format.
+    storage_chunks = []
+
+    for chunk in chunks:
+        storage_chunks.append(
+            {
+                "chunk_id": chunk["chunk_id"],
+                "text": chunk["text"],
+                "chunk_index": chunk["chunk_index"],
+                "page_number": chunk["page_number"],
+                "token_count": chunk["token_count"],
+                "metadata": {
+                    "document_title": document["title"],
+                    "file_name": document["filename"],
+                    "source": document["source_type"],
+                    "token_count": chunk["token_count"],
+                },
+                "embedding": chunk["embedding"],
+            }
+        )
+
+    inserted_chunks = None
+
+    # Persist records only when explicitly requested.
+    if persist:
+        from backend.app.services.document_storage import (
+            store_document_chunks,
+        )
+
+        print("\n[4/4] Storing chunks in PostgreSQL...")
+
+        inserted_chunks = store_document_chunks(
+            document_hash=document_id,
+            document_info=storage_document_info,
+            chunks=storage_chunks,
+        )
+
+        print(f"Chunks inserted: {inserted_chunks}")
+
     statistics = {
         "total_pages": len(pages),
         "total_chunks": len(chunks),
@@ -163,4 +211,8 @@ def process_pdf(
         "chunks": chunks,
         "statistics": statistics,
         "warnings": warnings,
+        "storage": {
+            "persisted": persist,
+            "inserted_chunks": inserted_chunks,
+        },
     }
