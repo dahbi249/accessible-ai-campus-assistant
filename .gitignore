@@ -36,3 +36,9 @@ coverage/
 .idea/
 .DS_Store
 Thumbs.db
+# Local uploaded and test documents
+backend/uploads/
+test_documents/
+
+# Vite development PWA output
+frontend/dev-dist/

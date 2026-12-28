@@ -180,7 +180,7 @@ def process_pdf(
 
     # Persist records only when explicitly requested.
     if persist:
-        from backend.app.services.document_storage import (
+        from app.services.document_storage import (
             store_document_chunks,
         )
 
